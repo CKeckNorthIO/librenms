@@ -246,6 +246,10 @@ class AlertsController extends TableController
         if ($entityCount > 1) {
             $ruleName .= ' <span class="label label-default" title="' . $entityCount . ' matching entities grouped into this alert">' . $entityCount . '&times;</span>';
         }
+        $clearedAt = $this->conditionClearedAt($model);
+        if ($clearedAt !== null) {
+            $ruleName .= ' <span class="label label-warning" title="' . e(__('Condition cleared at :time. The alert stays active until it is acknowledged.', ['time' => $clearedAt])) . '">' . e(__('Condition cleared :time', ['time' => $clearedAt])) . '</span>';
+        }
 
         $alertLogId = AlertLog::query()->where('fault_id', $model->id)->max('id');
         $incidentId = $this->incidentId($model->id);
@@ -264,6 +268,15 @@ class AlertsController extends TableController
             'proc' => $this->procButton($model->rule?->proc),
             'notes' => "<button type='button' class='btn btn-$noteClass fa fa-sticky-note-o command-alert-note' aria-label='Notes' id='alert-notes' data-alert_id='$model->id'></button>",
         ];
+    }
+
+    /** When the condition of a latched fault cleared, or null if it is not latched. */
+    private function conditionClearedAt(AlertFault $fault): ?string
+    {
+        $info = is_array($fault->info) ? $fault->info : [];
+        $clearedAt = $info['condition_cleared_at'] ?? null;
+
+        return is_string($clearedAt) && $clearedAt !== '' ? Time::format($clearedAt, 'compact') : null;
     }
 
     private function entityCount(AlertFault $fault): int

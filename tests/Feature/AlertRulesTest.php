@@ -958,6 +958,138 @@ class AlertRulesTest extends TestCase
         ]);
     }
 
+    public function testStickyRuleKeepsFaultActiveAfterConditionClears(): void
+    {
+        $device = Device::factory()->create(['status' => 0]);
+        $rule = AlertRule::factory()->create([
+            'query' => 'SELECT * FROM devices WHERE device_id = ? AND status = 0',
+            'extra' => ['sticky' => true],
+        ]);
+
+        $alertRules = new AlertRules($device);
+        $alertRules->run();
+
+        $device->status = 1;
+        $device->save();
+        $alertRules->run();
+
+        $fault = AlertFault::query()->where('rule_id', $rule->id)->where('device_id', $device->device_id)->sole();
+        $this->assertSame(AlertState::ACTIVE, (int) $fault->state);
+        $this->assertSame(1, (int) $fault->open);
+        $this->assertNotEmpty($fault->info['condition_cleared_at'] ?? null);
+        $this->assertDatabaseHas('alerts', [
+            'device_id' => $device->device_id,
+            'rule_id' => $rule->id,
+            'state' => AlertState::ACTIVE,
+        ]);
+        $this->assertDatabaseMissing('alert_log', [
+            'device_id' => $device->device_id,
+            'rule_id' => $rule->id,
+            'state' => AlertState::RECOVERED,
+        ]);
+    }
+
+    public function testStickyRuleKeepsOriginalClearedTimeOnLaterRuns(): void
+    {
+        $device = Device::factory()->create(['status' => 0]);
+        $rule = AlertRule::factory()->create([
+            'query' => 'SELECT * FROM devices WHERE device_id = ? AND status = 0',
+            'extra' => ['sticky' => true],
+        ]);
+
+        $alertRules = new AlertRules($device);
+        $alertRules->run();
+
+        $device->status = 1;
+        $device->save();
+        Carbon::setTestNow(Carbon::parse('2026-12-13 10:00:00'));
+        $alertRules->run();
+        $clearedAt = AlertFault::query()->where('rule_id', $rule->id)->sole()->info['condition_cleared_at'];
+
+        Carbon::setTestNow(Carbon::parse('2026-12-13 10:30:00'));
+        $alertRules->run();
+        Carbon::setTestNow();
+
+        $this->assertSame($clearedAt, AlertFault::query()->where('rule_id', $rule->id)->sole()->info['condition_cleared_at']);
+    }
+
+    public function testStickyRuleRecoversOnceAcknowledgedAfterConditionClears(): void
+    {
+        $device = Device::factory()->create(['status' => 0]);
+        $rule = AlertRule::factory()->create([
+            'query' => 'SELECT * FROM devices WHERE device_id = ? AND status = 0',
+            'extra' => ['sticky' => true],
+        ]);
+
+        $alertRules = new AlertRules($device);
+        $alertRules->run();
+
+        $device->status = 1;
+        $device->save();
+        $alertRules->run();
+
+        $this->acknowledgeOpenFaults($rule, $device, untilClear: true);
+        $alertRules->run();
+
+        $this->assertDatabaseHas('alert_faults', [
+            'device_id' => $device->device_id,
+            'rule_id' => $rule->id,
+            'state' => AlertState::RECOVERED,
+        ]);
+        $this->assertDatabaseHas('alerts', [
+            'device_id' => $device->device_id,
+            'rule_id' => $rule->id,
+            'state' => AlertState::RECOVERED,
+        ]);
+    }
+
+    public function testStickyRuleRecoversNormallyWhenAcknowledgedBeforeConditionClears(): void
+    {
+        $device = Device::factory()->create(['status' => 0]);
+        $rule = AlertRule::factory()->create([
+            'query' => 'SELECT * FROM devices WHERE device_id = ? AND status = 0',
+            'extra' => ['sticky' => true],
+        ]);
+
+        $alertRules = new AlertRules($device);
+        $alertRules->run();
+        $this->acknowledgeOpenFaults($rule, $device, untilClear: true);
+
+        $device->status = 1;
+        $device->save();
+        $alertRules->run();
+
+        $this->assertDatabaseHas('alert_faults', [
+            'device_id' => $device->device_id,
+            'rule_id' => $rule->id,
+            'state' => AlertState::RECOVERED,
+        ]);
+    }
+
+    public function testStickyRuleForgetsClearedTimeWhenConditionReturns(): void
+    {
+        $device = Device::factory()->create(['status' => 0]);
+        $rule = AlertRule::factory()->create([
+            'query' => 'SELECT * FROM devices WHERE device_id = ? AND status = 0',
+            'extra' => ['sticky' => true],
+        ]);
+
+        $alertRules = new AlertRules($device);
+        $alertRules->run();
+
+        $device->status = 1;
+        $device->save();
+        $alertRules->run();
+
+        $device->status = 0;
+        $device->save();
+        $alertRules->run();
+
+        $fault = AlertFault::query()->where('rule_id', $rule->id)->where('device_id', $device->device_id)->sole();
+        $this->assertSame(AlertState::ACTIVE, (int) $fault->state);
+        $this->assertArrayNotHasKey('condition_cleared_at', (array) $fault->info);
+    }
+
     public function testRunRulesPreservesFaultAlertedOnRecovery(): void
     {
         $device = Device::factory()->create(['status' => 1]);

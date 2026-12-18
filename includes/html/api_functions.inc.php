@@ -1815,6 +1815,9 @@ function add_edit_rule(Request $request): JsonResponse
     if (array_key_exists('acknowledgement', $data)) {
         $extra['acknowledgement'] = filter_var($data['acknowledgement'], FILTER_VALIDATE_BOOLEAN);
     }
+    if (array_key_exists('sticky', $data)) {
+        $extra['sticky'] = filter_var($data['sticky'], FILTER_VALIDATE_BOOLEAN);
+    }
 
     if ($override_query === 'on' || $override_query === true) {
         $query = $adv_query;

@@ -103,6 +103,7 @@ readonly class AlertRules
         Log::info('Rule %p#' . $rule->id . ' (' . $rule->name . '):%n ', ['color' => true]);
 
         $invert = (bool) ($rule->extra['invert'] ?? false);
+        $sticky = (bool) ($rule->extra['sticky'] ?? false);
 
         $sql = $rule->query ?: QueryBuilderParser::fromJson($rule->builder)->toSql();
 
@@ -179,6 +180,7 @@ readonly class AlertRules
                     $added++;
                     Log::info(PHP_EOL . 'Status: %rALERT%n', ['color' => true]);
                 } else {
+                    $this->clearConditionClearedAt($fault);
                     $fault->save();
                     Log::info('Status: %bNOCHG%n', ['color' => true]);
                 }
@@ -200,6 +202,11 @@ readonly class AlertRules
 
         foreach ($existing as $fault) {
             if ((int) $fault->state === AlertState::RECOVERED) {
+                continue;
+            }
+            if ($sticky && (int) $fault->state !== AlertState::ACKNOWLEDGED) {
+                // sticky: stay active until acknowledged
+                $this->latchFault($rule, $fault, $now);
                 continue;
             }
             $this->recordFaultTransition($fault, AlertState::RECOVERED, $now);
@@ -263,6 +270,33 @@ readonly class AlertRules
             'time_logged' => $now,
             'details' => $details,
         ]);
+    }
+
+    /** Keep the fault active and record when its condition first cleared. */
+    private function latchFault(AlertRule $rule, AlertFault $fault, Carbon $now): void
+    {
+        $info = is_array($fault->info) ? $fault->info : [];
+
+        if (! isset($info['condition_cleared_at'])) {
+            $info['condition_cleared_at'] = $now->toAtomString();
+            $fault->info = $info;
+            $fault->save();
+
+            Eventlog::log("Alert rule $rule->name: condition cleared, alert stays active until acknowledged", $this->device, 'alert', Severity::Info, $fault->id);
+        }
+
+        Log::info(PHP_EOL . 'Status: %yLATCHED%n', ['color' => true]);
+    }
+
+    /** The condition matches again, so drop the cleared time. The caller saves. */
+    private function clearConditionClearedAt(AlertFault $fault): void
+    {
+        $info = is_array($fault->info) ? $fault->info : [];
+
+        if (array_key_exists('condition_cleared_at', $info)) {
+            unset($info['condition_cleared_at']);
+            $fault->info = $info;
+        }
     }
 
     /**
